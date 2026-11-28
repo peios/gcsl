@@ -703,6 +703,45 @@ fn a_host_s_file_is_checked_with_its_prelude() {
 }
 
 #[test]
+fn filesystem_imports_in_unsaved_text_are_indexed_and_external_changes_are_read() {
+    let scratch = Scratch::new("filesystem-import");
+    scratch.write("app/workspace.gcsl", "");
+    let external = scratch.write("external/lib.gcsl", "n = 1\n");
+    let uri = scratch.write("app/main.gcsl", "x = 1\n");
+    let (mut client, _) = Client::start(&["utf-8"]);
+    client.open(&uri, "x = 1\n");
+    assert_eq!(client.published(&uri).diagnostics, []);
+    client.change(
+        &uri,
+        2,
+        ((0, 0), (1, 0)),
+        "import n from \"../external/lib.gcsl\"\nx = n + \"bad\"\n",
+    );
+    let published = client.published(&uri);
+    assert_eq!(published.diagnostics.len(), 1, "{published:?}");
+    assert_eq!(
+        published.diagnostics[0].message,
+        "cannot add Int and String"
+    );
+    let definition = client.definition(&uri, (1, 4));
+    assert_eq!(definition["uri"], external.as_str());
+    fs::write(
+        scratch.0.join("external/lib.gcsl"),
+        "n = \"now a string\"\n",
+    )
+    .unwrap();
+    let hover = client.hover(&uri, (1, 4));
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("n: String"),
+        "{hover}"
+    );
+    client.shut_down().unwrap();
+}
+
+#[test]
 fn watched_files_are_registered_for_and_read_again() {
     let scratch = Scratch::workspace("watched", "");
     let a = scratch.write("a.gcsl", "z = y + 1\n");

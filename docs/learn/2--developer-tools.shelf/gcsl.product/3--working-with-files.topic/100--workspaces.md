@@ -94,6 +94,32 @@ A standalone file outside any workspace can import standard modules but
 cannot import arbitrary neighboring source files. Create a workspace
 marker when several files need to cooperate.
 
+## Explicit filesystem imports
+
+A quoted import beginning with `./` or `../` names a file relative to the
+importing file. For example, `import * from "../pekit-out/tests.prvm"`
+loads that file even when the path follows a symbolic link or leaves the
+workspace. Other quoted paths still name libraries. Unquoted module paths
+still start at the workspace root.
+
+An explicit filesystem import loads the named file and its dependencies.
+It does not scan the surrounding directory or import another workspace's
+root configuration. The target must be a `.gcsl` file or a source file of
+an installed host, such as `.prvm`. Its host's prelude still applies.
+Use `import "./helper.gcsl" as helper` to import a file as a module.
+
+Paths follow symbolic links to their canonical target. Relative imports
+and `file(...)` paths inside a loaded external file start at that target's
+directory. Importing the same canonical file through several paths loads
+it once; dependency cycles remain errors. A missing explicit import is an
+error, including when it names a generated file that has not been built.
+
+The language checker does not read files itself. Embedders use
+`workspace::file_imports` to find these dependencies, supply their sources,
+and attach their resolved names with `SourceFile::with_file_imports`.
+The GCSL disk loader, command-line tools, and language server do this
+automatically for files in a workspace.
+
 ## Deliberate overrides
 
 `#[shadowable]` marks a public declaration or import as replaceable by a

@@ -387,6 +387,34 @@ pub fn library_imports(source: &SourceFile) -> Vec<String> {
     found
 }
 
+/// The explicit filesystem paths a source imports, in source order,
+/// without duplicates. A host resolves these relative to the importing
+/// file and supplies the imported sources and [`SourceFile::with_file_imports`]
+/// mappings before checking. Only `./` and `../` select filesystem imports.
+#[must_use]
+pub fn file_imports(source: &SourceFile) -> Vec<String> {
+    let (ast, _) = crate::parser::parse_source(source);
+    let mut found = Vec::new();
+    for &item in ast.items(ast.root()) {
+        let crate::ast::ItemKind::Import(id) = ast.item(item).kind else {
+            continue;
+        };
+        let path = ast.path(ast.import_decl(id).path);
+        if let [kind, literal] = path
+            && kind
+                .name()
+                .is_some_and(|name| ast.names().get(name) == "<file>")
+            && let Some(name) = literal.name()
+        {
+            let text = ast.names().get(name).to_owned();
+            if !found.contains(&text) {
+                found.push(text);
+            }
+        }
+    }
+    found
+}
+
 /// The root of every library's path, which no file of a workspace can have:
 /// `import "github.com/gcslib/gcc"` names the module `<lib>/github.com/gcslib/gcc`
 /// (see [Libraries](#libraries)).

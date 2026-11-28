@@ -537,7 +537,7 @@ pub(super) fn intern_dir(dirs: &mut Vec<Dir>, index: &mut HashMap<String, u32>, 
     // A library's directory is a root of its own, as a standard file's is,
     // apart from the workspace's tree and every other library's (see
     // [Libraries](crate::workspace#libraries)).
-    let parent = (!path.is_empty() && !is_library_path(path))
+    let parent = (!path.is_empty() && !path.starts_with('/') && !is_library_path(path))
         .then(|| intern_dir(dirs, index, parent_path(path)));
     let dir = count(dirs.len());
     dirs.push(Dir {
