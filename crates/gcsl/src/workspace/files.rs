@@ -18,6 +18,8 @@ use super::{Scan, checked_contexts, checked_methods};
 pub struct File {
     /// Its path relative to the root.
     pub path: String,
+    /// Filesystem import literals resolved to supplied source names.
+    pub file_imports: Vec<(String, String)>,
     /// Its directory, an index in [`Scan::dirs`].
     pub dir: u32,
     /// Its tree. Its names table is lent out ([`Ast::replace_names`]); the
@@ -267,6 +269,7 @@ impl File {
         let mentions = mentions::scan(&ast);
         Self {
             path: path.to_owned(),
+            file_imports: Vec::new(),
             dir,
             ast,
             spelled,

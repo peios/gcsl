@@ -278,6 +278,7 @@ pub fn spawn(
             insert_replace,
             checks,
             disk: HashMap::new(),
+            external: HashMap::new(),
             published: HashMap::new(),
             last: HashMap::new(),
             indexes: HashMap::new(),
@@ -346,6 +347,10 @@ struct Worker {
     /// Each workspace's files as last read, by root, or why they could not
     /// be.
     disk: HashMap<PathBuf, Result<Disk, ReadError>>,
+    /// Explicit imports may be outside the client's watched workspace.
+    /// Poll these dependencies before reusing an index, even when the
+    /// client watches ordinary workspace files.
+    external: HashMap<PathBuf, (Vec<SourceFile>, Vec<Stamp>)>,
     /// The files each workspace or lone file last published diagnostics
     /// for, each URI by its text.
     published: HashMap<Key, HashMap<String, Uri>>,
@@ -490,7 +495,9 @@ impl Worker {
     /// changed on disk.
     fn refresh(&mut self, check: Check) {
         let changed = match &check.key {
-            Key::Root(root) if self.stat && !check.reread => self.stat_pass(root),
+            Key::Root(root) if (self.stat || self.external.contains_key(root)) && !check.reread => {
+                self.stat_pass(root)
+            }
             _ => false,
         };
         let fresh = !check.reread
@@ -542,10 +549,10 @@ impl Worker {
     /// `check`; with its index. No report if the check itself failed, which
     /// is logged, and no index if its files could not be read either.
     fn check_workspace(&mut self, root: &Path, check: &Check) -> (Option<Report>, Option<Kept>) {
-        let fresh = check.reread || !self.disk.contains_key(root);
+        let fresh = check.reread || !matches!(self.disk.get(root), Some(Ok(_)));
         if fresh {
             self.disk.insert(root.to_path_buf(), read(root));
-        } else if self.stat {
+        } else if self.stat || self.external.contains_key(root) {
             self.stat_pass(root);
         }
         let disk = match self.disk.get(root) {
@@ -553,12 +560,24 @@ impl Worker {
             Some(Err(error)) => return (Some(read_failure(root, error, check, fresh)), None),
             None => return (None, None),
         };
-        let (files, open) = merged(disk, &check.documents);
+        let (mut files, _) = merged(disk, &check.documents);
+        let mut shown = files.clone();
+        if let Err(error) = gcsl_disk::resolve_imports(root, &disk.hosts, &mut files, &mut shown) {
+            return (Some(read_failure(root, &error, check, true)), None);
+        }
+        let open: Vec<Option<usize>> = files
+            .iter()
+            .map(|file| {
+                check.documents.iter().position(|doc| {
+            matches!(&doc.place, Place::Workspace { relative, .. } if relative == file.name())
+        })
+            })
+            .collect();
         let uri_at = |index: usize| match open.get(index).copied().flatten() {
             Some(document) => check.documents.get(document).map(|doc| doc.uri.clone()),
             None => files
                 .get(index)
-                .and_then(|file| uri_of(&root.join(file.name()))),
+                .and_then(|file| uri_of(&gcsl_disk::source_path(root, file))),
         };
         let version_at = |index: usize| {
             let document = open.get(index).copied().flatten()?;
@@ -577,6 +596,17 @@ impl Worker {
             nested: disk.nested.clone(),
             root: root_name.into_owned(),
         };
+        let external: Vec<SourceFile> = files
+            .iter()
+            .filter(|file| Path::new(file.name()).is_absolute())
+            .cloned()
+            .collect();
+        if external.is_empty() {
+            self.external.remove(root);
+        } else {
+            let read = stamps(root, &external, None);
+            self.external.insert(root.to_path_buf(), (external, read));
+        }
         let kept = Kept::of(found, (files, uris), (again, None), check);
         (Some(report), Some(kept))
     }
@@ -589,6 +619,14 @@ impl Worker {
     /// workspace makes, which is not cheap (see the crate's
     /// documentation).
     fn stat_pass(&mut self, root: &Path) -> bool {
+        if self
+            .external
+            .get(root)
+            .is_some_and(|(files, before)| stamps(root, files, None) != *before)
+        {
+            self.disk.insert(root.to_path_buf(), read(root));
+            return true;
+        }
         let Some(Ok(disk)) = self.disk.get_mut(root) else {
             return false;
         };
@@ -602,9 +640,8 @@ impl Worker {
             }
             let source = disk.files.get(at).and_then(|file| {
                 stamp.as_ref()?;
-                let text = fs::read_to_string(root.join(file.name())).ok()?;
-                let source = SourceFile::new(file.name(), text).ok()?;
-                Some(source.with_prelude(file.prelude().iter().cloned()))
+                let text = fs::read_to_string(gcsl_disk::source_path(root, file)).ok()?;
+                file.with_text(text).ok()
             });
             let (Some(source), Some(file)) = (source, disk.files.get_mut(at)) else {
                 // Gone, or not readable: as a read of the workspace finds.
@@ -1574,7 +1611,7 @@ pub(crate) fn stamps(root: &Path, files: &[SourceFile], read: Option<SystemTime>
     files
         .iter()
         .map(|file| {
-            let metadata = fs::metadata(root.join(file.name())).ok()?;
+            let metadata = fs::metadata(gcsl_disk::source_path(root, file)).ok()?;
             let modified = metadata
                 .modified()
                 .ok()
@@ -1608,7 +1645,7 @@ fn merged(disk: &Disk, documents: &[Snapshot]) -> (Vec<SourceFile>, Vec<Option<u
         match files.binary_search_by(|file| file.name().cmp(relative)) {
             Ok(at) => {
                 if let (Some(file), Some(slot)) = (files.get_mut(at), open.get_mut(at)) {
-                    *file = source;
+                    *file = file.with_text(document.text.clone()).unwrap_or(source);
                     *slot = Some(index);
                 }
             }

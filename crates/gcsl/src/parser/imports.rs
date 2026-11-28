@@ -580,6 +580,21 @@ impl Parser<'_> {
         if text.is_empty() || text.contains('\\') {
             return Err(self.error(LIBRARY_PATH, span));
         }
+        if text.starts_with("./") || text.starts_with("../") {
+            if text.ends_with('/') || text.contains('\0') {
+                return Err(self.error("a filesystem import names a file", span));
+            }
+            self.path.push(PathSegment {
+                kind: SegmentKind::Name(self.names.intern("<file>")),
+                span: Span::new(span.start, span.start.saturating_add(1)),
+            });
+            self.path.push(PathSegment {
+                kind: SegmentKind::Name(self.names.intern(text)),
+                span: Span::new(span.start.saturating_add(1), span.end.saturating_sub(1)),
+            });
+            self.pos += 1;
+            return Ok(span);
+        }
         self.path.push(PathSegment {
             kind: SegmentKind::Name(self.names.intern(crate::workspace::LIBRARIES)),
             span: Span::new(span.start, span.start.saturating_add(1)),

@@ -83,6 +83,9 @@ pub struct SourceFile {
     /// The imports of the prelude its host gave it, in order, none if it
     /// gave none ([`SourceFile::with_prelude`]).
     prelude: Vec<String>,
+    /// Explicit filesystem imports resolved by the host: literal path to
+    /// the name of a source supplied in the same workspace.
+    file_imports: Vec<(String, String)>,
     /// Byte offset at which each line starts. Always non-empty: line 1 starts
     /// at offset 0, and every `\n` starts a new line after it.
     line_starts: Vec<u32>,
@@ -121,6 +124,7 @@ impl SourceFile {
             line_starts,
             dir: None,
             prelude: Vec::new(),
+            file_imports: Vec::new(),
         })
     }
 
@@ -163,6 +167,34 @@ impl SourceFile {
     #[must_use]
     pub fn prelude(&self) -> &[String] {
         &self.prelude
+    }
+
+    /// Sets the filesystem imports the host resolved, each literal path
+    /// paired with the name of the source supplied to the checker. The
+    /// checker itself never reads the filesystem.
+    #[must_use]
+    pub fn with_file_imports(mut self, imports: Vec<(String, String)>) -> Self {
+        self.file_imports = imports;
+        self
+    }
+
+    /// The explicit filesystem imports resolved by the host.
+    #[must_use]
+    pub fn file_imports(&self) -> &[(String, String)] {
+        &self.file_imports
+    }
+
+    /// Replaces the source text while preserving its location, host
+    /// prelude and resolved imports, as an editor's unsaved buffer does.
+    ///
+    /// # Errors
+    /// Returns [`SourceError::TooLarge`] if the new text is too large.
+    pub fn with_text(&self, text: impl Into<String>) -> Result<Self, SourceError> {
+        let mut source = Self::new(self.name.clone(), text)?;
+        source.dir.clone_from(&self.dir);
+        source.prelude.clone_from(&self.prelude);
+        source.file_imports.clone_from(&self.file_imports);
+        Ok(source)
     }
 
     /// Where the host found the file's directory, if it said

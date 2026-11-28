@@ -80,6 +80,9 @@ use gcsl::SourceFile;
 use gcsl::source::SourceError;
 
 mod hosts;
+mod imports;
+
+pub use imports::{resolve_imports, source_path};
 
 pub use hosts::{
     Host, KNOWN_HOSTS, KnownHost, PRELUDE_FILE, Place, SYSTEM_HOSTS, WORKSPACE_HOSTS,
@@ -399,10 +402,7 @@ pub fn read_workspace_for(
             }
         }
     }
-    let mut roots = library_roots(root);
-    let last = roots.len().saturating_sub(1);
-    roots.splice(last..last, hosts::host_roots(hosts));
-    read_libraries(&roots, &mut relative, &mut shown_sources)?;
+    resolve_imports(root, hosts, &mut relative, &mut shown_sources)?;
     let given = given.and_then(|(at, _)| relative.iter().position(|source| source.name() == at));
     Ok(Sources {
         relative,
@@ -449,6 +449,15 @@ fn read_libraries(
             continue;
         }
         done.push(library.clone());
+        let directory = format!("{}/{library}", gcsl::workspace::LIBRARIES);
+        if relative.iter().any(|source| {
+            source
+                .name()
+                .rsplit_once('/')
+                .is_some_and(|(parent, _)| parent == directory)
+        }) {
+            continue;
+        }
         let Some(dir) = roots
             .iter()
             .map(|at| at.join(&library))
@@ -550,6 +559,106 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn explicit_filesystem_imports_follow_links_and_load_only_their_closure() {
+        let scratch = Scratch::new("explicit-imports");
+        let root = scratch.dir("app");
+        scratch.write("app/workspace.gcsl", "");
+        scratch.write("app/main.gcsl", "import \"./link/unit.gcsl\" as a\nimport \"../external/unit.gcsl\" as b\nanswer = a.answer + b.answer\n");
+        scratch.write("external/workspace.gcsl", "invalid source\n");
+        scratch.write("external/broken.gcsl", "this file must not be read\n");
+        scratch.write(
+            "external/unit.gcsl",
+            "import value from \"./helper.gcsl\"\nanswer = value + 1\n",
+        );
+        scratch.write("external/helper.gcsl", "value = 20\n");
+        std::os::unix::fs::symlink("../external", root.join("link")).unwrap();
+        let read = read_workspace(&root, None).unwrap();
+        assert_eq!(read.relative.len(), 4);
+        let (_, checked) = gcsl::workspace::check_with_standard(
+            &read.relative,
+            &read.nested,
+            &root.to_string_lossy(),
+        );
+        assert!(checked.is_ok(), "{:?}", checked.err());
+        let unit = read
+            .relative
+            .iter()
+            .find(|source| source.name().ends_with("external/unit.gcsl"))
+            .unwrap();
+        assert_eq!(
+            unit.dir(),
+            Some(scratch.0.join("external").to_str().unwrap())
+        );
+        assert_eq!(unit.file_imports().len(), 1);
+        let main = read
+            .relative
+            .iter()
+            .find(|source| source.name() == "main.gcsl")
+            .unwrap();
+        assert_eq!(main.file_imports()[0].1, main.file_imports()[1].1);
+    }
+
+    #[test]
+    fn explicitly_imported_host_files_keep_their_prelude_and_definitions() {
+        let scratch = Scratch::new("explicit-host");
+        let root = scratch.dir("app");
+        scratch.write("app/workspace.gcsl", "");
+        scratch.write(
+            "app/tests.prvm",
+            "import * from \"../generated/tests.prvm\"\n",
+        );
+        scratch.write(
+            "app/.gcsl/hosts/prvm/prelude",
+            "import * from \"provium\"\n",
+        );
+        scratch.write(
+            "app/.gcsl/hosts/prvm/provium/core.gcsl",
+            "#[def_type]\ndef test(name: String, body: fn() -> {}) -> {} { body() }\n",
+        );
+        scratch.write(
+            "generated/tests.prvm",
+            "def test generated() { assert true }\n",
+        );
+        let hosts = find_hosts(Some(&root));
+        let read = read_workspace_for(&root, None, &hosts).unwrap();
+        let (_, checked) = gcsl::workspace::check_with_standard(
+            &read.relative,
+            &read.nested,
+            &root.to_string_lossy(),
+        );
+        let checked = checked.unwrap();
+        let types = checked.def_types().unwrap();
+        let tests = types.iter().find(|kind| kind.path == "test").unwrap();
+        assert_eq!(tests.definitions.len(), 1);
+        assert_eq!(tests.definitions[0].path, "generated");
+    }
+
+    #[test]
+    fn filesystem_import_failures_and_cycles_are_reported() {
+        let scratch = Scratch::new("explicit-errors");
+        scratch.write("workspace.gcsl", "");
+        scratch.write("a.gcsl", "import * from \"./missing.gcsl\"\n");
+        let error = read_workspace(&scratch.0, None).unwrap_err();
+        assert!(error.to_string().contains("missing.gcsl"));
+        scratch.write("a.gcsl", "import b from \"./b.gcsl\"\na = b\n");
+        scratch.write("b.gcsl", "import a from \"./a.gcsl\"\nb = a\n");
+        let read = read_workspace(&scratch.0, None).unwrap();
+        assert_eq!(read.relative.len(), 3);
+        let (_, checked) = gcsl::workspace::check_with_standard(
+            &read.relative,
+            &read.nested,
+            &scratch.0.to_string_lossy(),
+        );
+        let errors = checked.err().unwrap();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("need each other")),
+            "{errors:?}"
+        );
     }
 
     #[test]

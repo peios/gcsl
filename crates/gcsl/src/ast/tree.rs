@@ -551,6 +551,14 @@ impl Ast {
     /// [Imports](crate::parser::imports#imports)).
     #[must_use]
     pub fn show_module_path(&self, segments: &[PathSegment]) -> String {
+        if let [kind, literal] = segments
+            && kind
+                .name()
+                .is_some_and(|name| self.names.get(name) == "<file>")
+            && let Some(name) = literal.name()
+        {
+            return format!("{:?}", self.names.get(name));
+        }
         segments
             .iter()
             .filter_map(PathSegment::name)

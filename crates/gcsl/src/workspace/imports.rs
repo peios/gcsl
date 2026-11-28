@@ -279,7 +279,8 @@ pub(super) fn imports(
                     }
                     return;
                 }
-                let resolved = module(scan, &modules, path, &mut both);
+                let resolved = filesystem_module(scan, &modules, file, path)
+                    .unwrap_or_else(|| module(scan, &modules, path, &mut both));
                 let resolved = library_sees(scan, (file, decl.path_at), resolved);
                 let module_of = resolved.as_ref().ok().copied();
                 if let Some(target @ (Target::Dir(_) | Target::File(_))) = module_of {
@@ -436,6 +437,36 @@ pub(super) fn inherit_imports(file: &File, inherited: &[Alias], aliases: &mut Ve
 const LIBRARY_ROOTS_NOTE: &str = "a library is looked for in each directory of \
                                   `$GCSL_LIBRARY_PATH`, then in `.gcsl/libraries/` at the \
                                   workspace's root";
+
+/// Resolves an explicit filesystem import from the mappings supplied by
+/// the host, without performing any filesystem access in the checker.
+fn filesystem_module(
+    scan: &Scan,
+    modules: &Modules,
+    file: &File,
+    path: &[PathSegment],
+) -> Option<Result<Target, Option<Diagnostic>>> {
+    let [kind, literal] = path else { return None };
+    if scan.names.get(kind.name()?) != "<file>" {
+        return None;
+    }
+    let written = scan.names.get(literal.name()?);
+    let target = file
+        .file_imports
+        .iter()
+        .find(|(from, _)| from == written)
+        .and_then(|(_, to)| modules.files.get(module_path(to)))
+        .copied();
+    Some(target.map(Target::File).ok_or_else(|| {
+        Some(
+            Diagnostic::error(
+                format!("filesystem import `{written}` is not loaded"),
+                literal.span,
+            )
+            .with_note("the host must resolve this path and supply its source before checking"),
+        )
+    }))
+}
 
 /// The library whose module path is `shown`, `<lib>` and its segments,
 /// written at `written`: its directory, whole, no directory above it being
@@ -960,7 +991,9 @@ fn def_type_import(
     let base = if path.is_empty() {
         modules.dirs.get("").map(|&dir| Target::Dir(dir))
     } else {
-        match module(scan, modules, path, &mut Vec::new()) {
+        match filesystem_module(scan, modules, file, path)
+            .unwrap_or_else(|| module(scan, modules, path, &mut Vec::new()))
+        {
             Ok(target) => Some(target),
             Err(error) => {
                 errors.extend(error);

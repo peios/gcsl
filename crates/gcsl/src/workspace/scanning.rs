@@ -307,7 +307,9 @@ pub(super) fn scan_files(
         };
         let reach = super::reach::index(source, &ast, &mut scan.names, path);
         scan.reach.push(reach);
-        scan.files.push(File::new(path, dir, ast, spelled));
+        let mut file = File::new(path, dir, ast, spelled);
+        file.file_imports = source.file_imports().to_vec();
+        scan.files.push(file);
     }
     // Every stage of the scan reports its errors and recovers from them,
     // so that the next stages, and the check, see a workspace they can
@@ -493,7 +495,9 @@ pub(super) fn unscan(scan: &mut Scan, mark: TypeStoreMark, dropped: &[(u32, usiz
     scan.files = (0u32..)
         .zip(files)
         .map(|(index, file)| {
+            let file_imports = file.file_imports;
             let mut file = File::new(&file.path, file.dir, file.ast, file.spelled);
+            file.file_imports = file_imports;
             let mine: Vec<usize> = dropped
                 .iter()
                 .filter(|&&(at, _)| at == index)
