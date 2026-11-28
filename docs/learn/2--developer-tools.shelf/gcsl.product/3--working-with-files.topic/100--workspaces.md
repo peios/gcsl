@@ -119,6 +119,9 @@ The language checker does not read files itself. Embedders use
 and attach their resolved names with `SourceFile::with_file_imports`.
 The GCSL disk loader, command-line tools, and language server do this
 automatically for files in a workspace.
+The language server also checks imported files outside the watched workspace
+and reloads them when their contents change or an import's symlink target
+changes after a build.
 
 ## Deliberate overrides
 
