@@ -350,7 +350,7 @@ struct Worker {
     /// Explicit imports may be outside the client's watched workspace.
     /// Poll these dependencies before reusing an index, even when the
     /// client watches ordinary workspace files.
-    external: HashMap<PathBuf, (Vec<SourceFile>, Vec<Stamp>)>,
+    external: HashMap<PathBuf, ImportedFiles>,
     /// The files each workspace or lone file last published diagnostics
     /// for, each URI by its text.
     published: HashMap<Key, HashMap<String, Uri>>,
@@ -359,6 +359,15 @@ struct Worker {
     last: HashMap<String, (Option<i32>, Vec<lsp_types::Diagnostic>)>,
     /// The latest index of each workspace and lone file.
     indexes: HashMap<Key, Kept>,
+}
+
+/// Imported contents and the paths that led to them: a build can replace
+/// an output symlink while leaving its previous target unchanged.
+#[derive(Debug)]
+struct ImportedFiles {
+    sources: Vec<SourceFile>,
+    stamps: Vec<Stamp>,
+    paths: Vec<(PathBuf, Option<PathBuf>)>,
 }
 
 /// The latest index of a workspace or lone file, with what it was made of.
@@ -601,11 +610,28 @@ impl Worker {
             .filter(|file| Path::new(file.name()).is_absolute())
             .cloned()
             .collect();
-        if external.is_empty() {
+        let mut paths = Vec::new();
+        for file in &files {
+            let own = gcsl_disk::source_path(root, file);
+            let own = own.canonicalize().unwrap_or(own);
+            for literal in workspace::file_imports(file) {
+                let path = own.parent().unwrap_or(root).join(literal);
+                let target = path.canonicalize().ok();
+                paths.push((path, target));
+            }
+        }
+        if external.is_empty() && paths.is_empty() {
             self.external.remove(root);
         } else {
             let read = stamps(root, &external, None);
-            self.external.insert(root.to_path_buf(), (external, read));
+            self.external.insert(
+                root.to_path_buf(),
+                ImportedFiles {
+                    sources: external,
+                    stamps: read,
+                    paths,
+                },
+            );
         }
         let kept = Kept::of(found, (files, uris), (again, None), check);
         (Some(report), Some(kept))
@@ -619,11 +645,13 @@ impl Worker {
     /// workspace makes, which is not cheap (see the crate's
     /// documentation).
     fn stat_pass(&mut self, root: &Path) -> bool {
-        if self
-            .external
-            .get(root)
-            .is_some_and(|(files, before)| stamps(root, files, None) != *before)
-        {
+        if self.external.get(root).is_some_and(|imports| {
+            stamps(root, &imports.sources, None) != imports.stamps
+                || imports
+                    .paths
+                    .iter()
+                    .any(|(path, target)| path.canonicalize().ok() != *target)
+        }) {
             self.disk.insert(root.to_path_buf(), read(root));
             return true;
         }

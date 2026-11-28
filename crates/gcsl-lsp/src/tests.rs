@@ -742,6 +742,41 @@ fn filesystem_imports_in_unsaved_text_are_indexed_and_external_changes_are_read(
 }
 
 #[test]
+fn a_replaced_output_symlink_invalidates_an_imported_index() {
+    let scratch = Scratch::new("replaced-import");
+    scratch.write("app/workspace.gcsl", "");
+    scratch.write("old/lib.gcsl", "n = 1\n");
+    let next = scratch.write("new/lib.gcsl", "n = \"new\"\n");
+    let uri = scratch.write(
+        "app/main.gcsl",
+        "import n from \"./output/lib.gcsl\"\nx = n\n",
+    );
+    let output = scratch.0.join("app/output");
+    std::os::unix::fs::symlink("../old", &output).unwrap();
+    let (mut client, _) = Client::start(&["utf-8"]);
+    client.open(&uri, "import n from \"./output/lib.gcsl\"\nx = n\n");
+    assert_eq!(client.published(&uri).diagnostics, []);
+    assert!(
+        client.hover(&uri, (1, 4))["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("n: Int")
+    );
+    fs::remove_file(&output).unwrap();
+    std::os::unix::fs::symlink("../new", &output).unwrap();
+    let hover = client.hover(&uri, (1, 4));
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("n: String"),
+        "{hover}"
+    );
+    assert_eq!(client.definition(&uri, (1, 4))["uri"], next.as_str());
+    client.shut_down().unwrap();
+}
+
+#[test]
 fn watched_files_are_registered_for_and_read_again() {
     let scratch = Scratch::workspace("watched", "");
     let a = scratch.write("a.gcsl", "z = y + 1\n");
